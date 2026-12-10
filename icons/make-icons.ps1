@@ -5,42 +5,86 @@
 param([switch]$Preview)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-$D = [System.Drawing.Drawing2D.LineCap]
 
-# Everything is drawn in a 64x64 box, chameleon facing right.
-function New-BodyPath {
-    $p = [System.Drawing.Drawing2D.GraphicsPath]::new()
-    $p.AddBezier(16, 34, 20, 20, 26, 14, 34, 14)   # back
-    $p.AddBezier(34, 14, 40, 14, 42, 9, 47, 10)    # casque (crest on the head)
-    $p.AddBezier(47, 10, 54, 12, 60, 22, 61, 29)   # forehead to snout
-    $p.AddBezier(61, 29, 60, 34, 54, 37, 49, 37)   # chin
-    $p.AddBezier(49, 37, 42, 38, 36, 42, 29, 41)   # belly
-    $p.AddBezier(29, 41, 24, 41, 20, 41, 17, 40)
-    $p.CloseFigure()
-    $p
+# Flat and geometric: one colour, no outlines. Drawn in a 64x64 box (y down), facing left.
+# Shapes drawn with the same brush merge into one silhouette.
+
+# Tail centre line with its thickness: out of the rump, down the right, then a spiral rolling inwards.
+function Get-Tail {
+    $cx = 48; $cy = 51; $r0 = 10.5
+    $p0 = 50, 32; $p1 = 60, 36; $p2 = ($cx + $r0), $cy   # quadratic Bezier into the spiral
+    for ($t = 0.0; $t -lt 1; $t += 0.02) {
+        $u = 1 - $t
+        [pscustomobject]@{
+            X = $u * $u * $p0[0] + 2 * $u * $t * $p1[0] + $t * $t * $p2[0]
+            Y = $u * $u * $p0[1] + 2 * $u * $t * $p1[1] + $t * $t * $p2[1]
+            R = 6.5 - 3.3 * $t
+        }
+    }
+    # No outlines in this style, so the coils need real gaps: they move in ~7 units per turn,
+    # and are at most ~3.2 + 1.8 thick.
+    $turns = 1.3
+    for ($t = 0.0; $t -le 1; $t += 0.01) {
+        $a = $t * $turns * 2 * [math]::PI      # clockwise on screen, starting on the right
+        $r = $r0 * (1 - 0.87 * $t)
+        [pscustomobject]@{ X = $cx + $r * [math]::Cos($a); Y = $cy + $r * [math]::Sin($a); R = 3.2 - 1.9 * $t }
+    }
 }
 
-function New-TailPath {
-    $p = [System.Drawing.Drawing2D.GraphicsPath]::new()
-    $p.AddBezier(19, 37, 12, 36, 5, 39, 5, 47)     # curls down...
-    $p.AddBezier(5, 47, 5, 54, 10, 57, 14, 56)     # ...round...
-    $p.AddBezier(14, 56, 19, 55, 20, 49, 15, 48)   # ...and in
-    $p
+$Eye = @{ X = 18; Y = 27; R = 6; Pupil = 2.8 }
+
+function Draw-Chameleon($g, $brush) {
+    # Body (a dome) and head reach a little below the belly line; the cut below makes it flat.
+    $g.FillEllipse($brush, 21, 15, 34, 32)
+    $g.FillEllipse($brush, 8, 19, 22, 22)
+    $g.FillRectangle($brush, 19, 30, 20, 12)   # no notch between chin and belly
+    $crest = [System.Drawing.Drawing2D.GraphicsPath]::new()
+    $crest.AddBezier(12, 24, 15, 16, 20, 11, 26, 10)
+    $crest.AddBezier(26, 10, 29, 12, 31, 18, 33, 25)
+    $crest.CloseFigure()
+    $g.FillPath($brush, $crest)
+
+    # Flat underside: cut everything below the belly line (y = 40) along a whole pixel row, so the
+    # edge is one crisp line at every icon size. The tail is drawn after the cut.
+    $p = [System.Drawing.PointF[]]@([System.Drawing.PointF]::new(0, 40))
+    $g.Transform.TransformPoints($p)
+    $saved = $g.Transform; $g.ResetTransform()
+    $g.CompositingMode = 'SourceCopy'; $g.SmoothingMode = 'None'
+    $g.FillRectangle([System.Drawing.SolidBrush]::new([System.Drawing.Color]::Transparent), 0, [math]::Round($p[0].Y), 10000, 10000)
+    $g.CompositingMode = 'SourceOver'; $g.SmoothingMode = 'AntiAlias'
+    $g.Transform = $saved
+
+    foreach ($s in Get-Tail) {
+        $g.FillEllipse($brush, [single]($s.X - $s.R), [single]($s.Y - $s.R), [single](2 * $s.R), [single](2 * $s.R))
+    }
 }
 
-function New-LegPaths {
-    $front = [System.Drawing.Drawing2D.GraphicsPath]::new()
-    $front.AddLines([System.Drawing.PointF[]]@([System.Drawing.PointF]::new(45, 36), [System.Drawing.PointF]::new(48, 45), [System.Drawing.PointF]::new(44, 53)))
-    $back = [System.Drawing.Drawing2D.GraphicsPath]::new()
-    $back.AddLines([System.Drawing.PointF[]]@([System.Drawing.PointF]::new(27, 40), [System.Drawing.PointF]::new(23, 47), [System.Drawing.PointF]::new(28, 53)))
-    $front, $back
+# Eye (white, or cut out for the template), then the pupil.
+function Draw-Face($g, $eyeBrush, $pupilBrush) {
+    $g.CompositingMode = 'SourceCopy'
+    $g.FillEllipse($eyeBrush, [single]($Eye.X - $Eye.R), [single]($Eye.Y - $Eye.R), [single](2 * $Eye.R), [single](2 * $Eye.R))
+    $g.CompositingMode = 'SourceOver'
+    $g.FillEllipse($pupilBrush, [single]($Eye.X - 1.4 - $Eye.Pupil), [single]($Eye.Y - $Eye.Pupil), [single](2 * $Eye.Pupil), [single](2 * $Eye.Pupil))
 }
 
-function New-Pen($colorOrBrush, $width) {
-    $pen = [System.Drawing.Pen]::new($colorOrBrush, $width)
-    $pen.StartCap = $D::Round; $pen.EndCap = $D::Round
-    $pen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
-    $pen
+# Measure the drawing once, so every icon is scaled and centred to fill the box with a small
+# margin and nothing gets clipped.
+function Get-Fit {
+    $n = 128; $k = $n / 64
+    $bmp = [System.Drawing.Bitmap]::new($n, $n, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.ScaleTransform($k / 2, $k / 2); $g.TranslateTransform(32, 32)  # half size, offset: room to overflow
+    Draw-Chameleon $g ([System.Drawing.Brushes]::Black)
+    $g.Dispose()
+    $x0 = $n; $y0 = $n; $x1 = 0; $y1 = 0
+    for ($y = 0; $y -lt $n; $y++) { for ($x = 0; $x -lt $n; $x++) {
+        if ($bmp.GetPixel($x, $y).A -gt 0) { $x0 = [math]::Min($x0, $x); $x1 = [math]::Max($x1, $x); $y0 = [math]::Min($y0, $y); $y1 = [math]::Max($y1, $y) }
+    } }
+    $bmp.Dispose()
+    $toUnits = { param($p) $p / ($k / 2) - 32 }
+    $bx0 = & $toUnits $x0; $bx1 = & $toUnits ($x1 + 1); $by0 = & $toUnits $y0; $by1 = & $toUnits ($y1 + 1)
+    $margin = 1
+    @{ Scale = (64 - 2 * $margin) / [math]::Max($bx1 - $bx0, $by1 - $by0); CX = ($bx0 + $bx1) / 2; CY = ($by0 + $by1) / 2 }
 }
 
 # style: color | paused | template (black shape + alpha, for the macOS menu bar)
@@ -50,51 +94,26 @@ function Write-Icon([int]$size, [string]$style, [string]$file) {
     $g.SmoothingMode = 'AntiAlias'
     $g.PixelOffsetMode = 'HighQuality'
     $g.ScaleTransform($size / 64, $size / 64)
-    $g.TranslateTransform(0, -2)  # the drawing spans y 9..59: centre it
+    $g.TranslateTransform(32, 32); $g.ScaleTransform($Fit.Scale, $Fit.Scale); $g.TranslateTransform(-$Fit.CX, -$Fit.CY)
+    $brush = { param($h) [System.Drawing.SolidBrush]::new([System.Drawing.ColorTranslator]::FromHtml($h)) }
 
-    $body = New-BodyPath; $tail = New-TailPath; $front, $back = New-LegPaths
-    $tailW = 6; $legW = 5
-    $fromHex = { param($h) [System.Drawing.ColorTranslator]::FromHtml($h) }
-
-    if ($style -eq 'template') {
-        $fill = [System.Drawing.SolidBrush]::new([System.Drawing.Color]::Black)
-        $g.FillPath($fill, $body)
-        foreach ($leg in $front, $back) { $g.DrawPath((New-Pen ([System.Drawing.Color]::Black) $legW), $leg) }
-        $g.DrawPath((New-Pen ([System.Drawing.Color]::Black) $tailW), $tail)
-        # Eye: punch a ring out of the head, keep the pupil.
-        $g.CompositingMode = 'SourceCopy'
-        $g.FillEllipse([System.Drawing.SolidBrush]::new([System.Drawing.Color]::Transparent), 43.5, 17.5, 11, 11)
-        $g.CompositingMode = 'SourceOver'
-        $g.FillEllipse($fill, 46.5, 20.5, 5, 5)
-    } else {
-        $c = if ($style -eq 'paused') {
-            @{ Outline = '#4A4A4A'; Top = '#BDBDBD'; Bottom = '#8A8A8A'; Eye = '#D6D6D6'; Pupil = '#2B2B2B' }
-        } else {
-            @{ Outline = '#1C5E27'; Top = '#6FD36B'; Bottom = '#2E9E43'; Eye = '#B8EE8C'; Pupil = '#13311A' }
+    switch ($style) {
+        'template' {
+            Draw-Chameleon $g ([System.Drawing.Brushes]::Black)
+            Draw-Face $g ([System.Drawing.SolidBrush]::new([System.Drawing.Color]::Transparent)) ([System.Drawing.Brushes]::Black)
         }
-        $o = 3  # outline thickness
-        $outline = & $fromHex $c.Outline
-        # Pass 1: everything a bit fatter in the outline colour, so overlapping parts share one outline.
-        $g.FillPath([System.Drawing.SolidBrush]::new($outline), $body)
-        $g.DrawPath((New-Pen $outline $o), $body)
-        foreach ($leg in $front, $back) { $g.DrawPath((New-Pen $outline ($legW + $o)), $leg) }
-        $g.DrawPath((New-Pen $outline ($tailW + $o)), $tail)
-        # Pass 2: the fill, light on the back, darker towards the belly.
-        $grad = [System.Drawing.Drawing2D.LinearGradientBrush]::new(
-            [System.Drawing.PointF]::new(0, 10), [System.Drawing.PointF]::new(0, 58), (& $fromHex $c.Top), (& $fromHex $c.Bottom))
-        $g.FillPath($grad, $body)
-        foreach ($leg in $front, $back) { $g.DrawPath((New-Pen $grad $legW), $leg) }
-        $g.DrawPath((New-Pen $grad $tailW), $tail)
-        # Turret eye with a small pupil.
-        $g.FillEllipse([System.Drawing.SolidBrush]::new((& $fromHex $c.Eye)), 43.5, 17.5, 11, 11)
-        $g.DrawEllipse([System.Drawing.Pen]::new($outline, 2), 43.5, 17.5, 11, 11)
-        $g.FillEllipse([System.Drawing.SolidBrush]::new((& $fromHex $c.Pupil)), 47, 21, 5, 5)
+        default {
+            $body, $pupil = if ($style -eq 'paused') { '#9A9A9A', '#3A3A3A' } else { '#2DB24A', '#123A1C' }
+            Draw-Chameleon $g (& $brush $body)
+            Draw-Face $g ([System.Drawing.Brushes]::White) (& $brush $pupil)
+        }
     }
     $g.Dispose()
     $bmp.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()
 }
 
+$Fit = Get-Fit
 $win = Join-Path $PSScriptRoot 'windows'
 $mac = Join-Path $PSScriptRoot 'mac'
 New-Item -ItemType Directory -Force $win, $mac | Out-Null
