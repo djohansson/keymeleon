@@ -18,6 +18,10 @@ fn config_file() -> PathBuf {
     config_dir().join("keyboards.tsv")
 }
 
+fn last_file() -> PathBuf {
+    config_dir().join("last-keyboard.txt")
+}
+
 pub fn parse(text: &str) -> HashMap<String, Mapping> {
     text.lines()
         .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
@@ -49,6 +53,22 @@ pub fn save(map: &HashMap<String, Mapping>) {
     // `let _ =` explicitly ignores the Result: failing to save is not worth crashing over.
     let _ = std::fs::create_dir_all(config_dir());
     let _ = std::fs::write(config_file(), format(map));
+}
+
+/// The last keyboard used, as "<device key> <TAB> <name>", so the menu knows it after a restart.
+pub fn parse_last(text: &str) -> Option<(String, String)> {
+    let line = text.lines().next()?.trim_end();
+    let (key, name) = line.split_once('\t').unwrap_or((line, line));
+    (!key.is_empty()).then(|| (key.to_string(), name.to_string()))
+}
+
+pub fn load_last() -> Option<(String, String)> {
+    parse_last(&std::fs::read_to_string(last_file()).ok()?)
+}
+
+pub fn save_last(key: &str, name: &str) {
+    let _ = std::fs::create_dir_all(config_dir());
+    let _ = std::fs::write(last_file(), format!("{}\t{}\n", key, name));
 }
 
 /// Read the hex digits after e.g. "VID" in a device path. Handles both USB style "VID_046D"
@@ -116,5 +136,12 @@ mod tests {
         m.insert("VID_046D&PID_C31C".to_string(), Mapping { layout: 0xF0010409u32 as i32 as isize, name: "K120".into() });
         m.insert("injected".to_string(), Mapping { layout: 0x041D041D, name: "Remote".into() });
         assert_eq!(parse(&format(&m)), m);
+    }
+
+    #[test]
+    fn last_keyboard() {
+        assert_eq!(parse_last("VID_046D&PID_C31C\tK120\n"), Some(("VID_046D&PID_C31C".into(), "K120".into())));
+        assert_eq!(parse_last("injected\n"), Some(("injected".into(), "injected".into())));
+        assert_eq!(parse_last(""), None);
     }
 }

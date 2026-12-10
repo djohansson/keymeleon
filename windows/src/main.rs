@@ -44,6 +44,7 @@ const ID_EXIT: usize = 12;
 const ID_LAYOUT_BASE: usize = 1000;
 const ID_FORGET_BASE: usize = 2000;
 const CLASS_NAME: &str = "KeymeleonWnd";
+const INJECTED_NAME: &str = "Remote / injected input (Parsec, RDP, ...)";
 
 /// Windows that mean "the user is choosing a layout in the shell" or are our own menu.
 const SHELL_CLASSES: &[&str] = &[
@@ -258,6 +259,8 @@ struct App {
     /// The window that had focus before our menu opened, so explicit choices go to it.
     menu_target: HWND,
     last_fg: HWND,
+    /// The keyboard used most recently, also from before a restart (saved to disk).
+    last_device: Option<String>,
 }
 
 thread_local! {
@@ -274,7 +277,7 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 impl App {
     fn device(&mut self, h: HANDLE) -> (String, String) {
         if h.is_null() {
-            return (INJECTED.into(), "Remote / injected input (Parsec, RDP, ...)".into());
+            return (INJECTED.into(), INJECTED_NAME.into());
         }
         if let Some(d) = self.devices.get(&(h as isize)) {
             return d.clone();
@@ -295,7 +298,18 @@ impl App {
             .unwrap_or_else(|| key.to_string())
     }
 
+    /// Save the keyboard in use whenever it changes.
+    fn remember_device(&mut self) {
+        let Some(d) = &self.engine.current_device else { return };
+        if self.last_device.as_ref() == Some(d) {
+            return;
+        }
+        config::save_last(d, &self.name_of(d));
+        self.last_device = Some(d.clone());
+    }
+
     fn apply(&mut self, action: Option<Action>) {
+        self.remember_device();
         match action {
             Some(Action::Switch(layout)) => unsafe {
                 let target = if self.menu_target.is_null() { GetForegroundWindow() } else { self.menu_target };
@@ -434,11 +448,14 @@ unsafe fn show_menu(hwnd: HWND) {
     let menu = CreatePopupMenu();
     let model = with_app(|app| {
         app.menu_target = GetForegroundWindow();
-        let device = app.engine.current_device.clone();
+        // Before the first key press after a restart, fall back to the keyboard used last time.
+        let current = app.engine.current_device.clone();
+        let device = current.clone().or_else(|| app.last_device.clone());
         let mapped = device.as_ref().and_then(|d| app.engine.mappings.get(d)).map(|m| m.layout);
-        let header = match &device {
-            Some(d) => format!("Typing on: {}", app.name_of(d)),
-            None => "Press a key so I can see your keyboard".into(),
+        let header = match (&current, &device) {
+            (Some(d), _) => format!("Typing on: {}", app.name_of(d)),
+            (None, Some(d)) => format!("Last used: {}", app.name_of(d)),
+            (None, None) => "Press a key so I can see your keyboard".into(),
         };
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(&header).as_ptr());
 
@@ -572,12 +589,18 @@ fn main() {
             null_mut(), null_mut(), hinstance, null());
         TASKBAR_CREATED.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), Ordering::Relaxed);
 
+        let mut names = HashMap::from([(INJECTED.to_string(), INJECTED_NAME.to_string())]);
+        let last = config::load_last();
+        if let Some((key, name)) = &last {
+            names.entry(key.clone()).or_insert_with(|| name.clone());
+        }
         APP.with(|cell| {
             *cell.borrow_mut() = Some(App {
                 hwnd,
                 engine: Engine::new(config::load(), now()),
                 devices: HashMap::new(),
-                names: HashMap::new(),
+                names,
+                last_device: last.map(|(key, _)| key),
                 icon: null_mut(),
                 icon_label: String::new(),
                 menu_target: null_mut(),
