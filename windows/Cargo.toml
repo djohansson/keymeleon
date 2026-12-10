@@ -8,8 +8,7 @@ description = "Sets the Windows keyboard layout to match the physical keyboard y
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Devices_HumanInterfaceDevice",
-    "Win32_Globalization",
-    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Gdi", # WNDCLASSW has a brush field, so it needs this
     "Win32_Storage_FileSystem",
     "Win32_Security",
     "Win32_System_LibraryLoader",

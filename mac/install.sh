@@ -32,8 +32,9 @@ xcrun swiftc -O -swift-version 5 -o build/Keymeleon main.swift \
     -framework Cocoa -framework Carbon -framework IOKit
 
 echo "Installing to $APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp build/Keymeleon "$APP/Contents/MacOS/Keymeleon"
+cp ../icons/mac/MenuBarIcon.png ../icons/mac/MenuBarIcon@2x.png "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

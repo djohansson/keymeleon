@@ -43,15 +43,6 @@ enum InputSources {
     static func id(_ source: TISInputSource) -> String { string(source, kTISPropertyInputSourceID) ?? "" }
     static func name(_ source: TISInputSource) -> String { string(source, kTISPropertyLocalizedName) ?? id(source) }
 
-    /// Two-letter label for the menu bar, e.g. "SV" or "EN".
-    static func label(_ source: TISInputSource) -> String {
-        if let ptr = TISGetInputSourceProperty(source, kTISPropertyInputSourceLanguages) {
-            let langs = Unmanaged<CFArray>.fromOpaque(ptr).takeUnretainedValue() as NSArray
-            if let first = langs.firstObject as? String { return String(first.prefix(2)).uppercased() }
-        }
-        return "??"
-    }
-
     static func currentID() -> String { id(TISCopyCurrentKeyboardInputSource().takeRetainedValue()) }
     static func find(_ id: String) -> TISInputSource? { all().first { self.id($0) == id } }
 }
@@ -104,6 +95,16 @@ final class Agent: NSObject, NSMenuDelegate {
     private var tap: CFMachPort?
     private var askedForAccess = false
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    /// The chameleon from Contents/Resources (drawn by icons/make-icons.ps1). A template image is
+    /// black plus transparency, which macOS recolours for light and dark menu bars.
+    private lazy var icon: NSImage? = {
+        guard let image = Bundle.main.image(forResource: "MenuBarIcon") else { return nil }
+        image.size = NSSize(width: 18, height: 18)
+        image.isTemplate = true
+        return image
+    }()
+    /// Shown briefly next to the icon after a keyboard was learned.
+    private var badge: String?
     private lazy var manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
     private var selfPtr: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
 
@@ -263,17 +264,25 @@ final class Agent: NSObject, NSMenuDelegate {
 
     // MARK: Menu bar
 
-    private func label() -> String {
-        if !hidOpen { return "⚠︎" }
-        if paused { return "⏸" }
-        return desiredID.flatMap(InputSources.find).map(InputSources.label) ?? "--"
+    func updateStatus() {
+        guard let button = statusItem.button else { return }
+        button.image = icon
+        button.imagePosition = .imageLeft
+        button.appearsDisabled = paused // dimmed while paused
+        // Text only when something needs attention; 🦎 stands in if the icon file is missing.
+        let parts = [icon == nil ? "🦎" : nil, hidOpen ? nil : "⚠︎", badge].compactMap { $0 }
+        button.title = parts.isEmpty ? "" : (icon == nil ? "" : " ") + parts.joined(separator: " ")
+        let source = desiredID.flatMap(InputSources.find).map(InputSources.name) ?? "unknown"
+        button.toolTip = paused ? "Keymeleon (paused)" : "Keymeleon: \(source)"
     }
 
-    func updateStatus() { statusItem.button?.title = label() }
-
     private func flash() {
-        statusItem.button?.title = "✓ " + label()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.updateStatus() }
+        badge = "✓"
+        updateStatus()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.badge = nil
+            self?.updateStatus()
+        }
     }
 
     private func item(_ title: String, _ action: Selector?, _ object: Any? = nil) -> NSMenuItem {

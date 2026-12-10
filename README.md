@@ -22,7 +22,7 @@ The app needs no configuration. It learns from you:
 
 **Parsec** input counts as its own "keyboard" on each computer. On the work PC, switch once to your home layout while connected from home. On the home PC, switch once to Swedish while connected from work. Both are remembered.
 
-The tray or menu-bar icon shows the active layout. Its menu lets you:
+Keymeleon shows a chameleon in the tray or menu bar (grey or dimmed while paused); hover it to see the active layout. Its menu lets you:
 - set a layout for the current keyboard explicitly
 - forget a remembered keyboard
 - pause the app
@@ -42,5 +42,7 @@ Read the files in this order:
 - `windows/src/engine.rs`: all the decision logic, in plain Rust with unit tests. Run `cargo test --lib` to try it.
 - `windows/src/config.rs`: the saved-settings file and parsing of device names.
 - `windows/src/main.rs`: the Windows part, which covers raw keyboard input, the tray icon, the menu and switching layouts.
+
+The icons are drawn by `icons/make-icons.ps1` (Windows, `pwsh`). Re-run it after changing the drawing and commit the PNGs.
 
 The comments explain Rust ideas in C# terms where it helps (`Option` vs null, `RefCell`, iterators vs LINQ).

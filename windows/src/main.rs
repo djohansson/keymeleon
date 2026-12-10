@@ -22,15 +22,15 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::Devices::HumanInterfaceDevice::HidD_GetProductString;
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Globalization::{GetLocaleInfoW, LOCALE_SISO639LANGNAME};
-use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
-use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows_sys::Win32::UI::HiDpi::{
+    GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
 use windows_sys::Win32::UI::Input::*;
 use windows_sys::Win32::UI::Shell::*;
@@ -157,14 +157,6 @@ fn layout_name(hkl: Layout) -> String {
         .unwrap_or_else(|| format!("Layout {:08X}", hkl as u32))
 }
 
-/// Two-letter language code for the tray icon, e.g. "SV" or "EN".
-fn layout_label(hkl: Layout) -> String {
-    let lang = (hkl as usize & 0xFFFF) as u32;
-    let mut buf = [0u16; 9];
-    let n = unsafe { GetLocaleInfoW(lang, LOCALE_SISO639LANGNAME, buf.as_mut_ptr(), buf.len() as i32) };
-    if n > 0 { from_wide(&buf).to_uppercase() } else { "??".into() }
-}
-
 fn raw_device_path(h: HANDLE) -> Option<String> {
     unsafe {
         let mut size = 0u32;
@@ -194,55 +186,29 @@ fn hid_product_name(path: &str) -> Option<String> {
     }
 }
 
-/// Draw a 32×32 tray icon showing a short label like "SV" on a coloured square.
-fn make_icon(label: &str, paused: bool) -> HICON {
-    let bg: u32 = if paused {
-        0x707070
-    } else {
-        // Pick a stable colour per label (0xRRGGBB).
-        const PALETTE: [u32; 5] = [0x1F6FB2, 0xC2410C, 0x15803D, 0x7E22CE, 0xB91C1C];
-        PALETTE[label.bytes().map(|b| b as usize).sum::<usize>() % PALETTE.len()]
-    };
-    unsafe {
-        let hdc = CreateCompatibleDC(null_mut());
-        let mut bmi: BITMAPINFO = zeroed();
-        bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-        bmi.bmiHeader.biWidth = 32;
-        bmi.bmiHeader.biHeight = -32; // negative = top-down rows
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        let mut bits: *mut core::ffi::c_void = null_mut();
-        let color = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        let old = SelectObject(hdc, color);
-        // A slice is a bounds-checked view over memory; here: the bitmap's 1024 pixels.
-        let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, 32 * 32);
-        pixels.fill(bg);
+/// The chameleon, drawn by icons/make-icons.ps1 at each tray size (16 px = 100% scaling):
+/// (size, normal, paused). `include_bytes!` embeds the files into the .exe at compile time.
+const TRAY_ICONS: &[(i32, &[u8], &[u8])] = &[
+    (16, include_bytes!("../../icons/windows/tray-16.png"), include_bytes!("../../icons/windows/tray-paused-16.png")),
+    (20, include_bytes!("../../icons/windows/tray-20.png"), include_bytes!("../../icons/windows/tray-paused-20.png")),
+    (24, include_bytes!("../../icons/windows/tray-24.png"), include_bytes!("../../icons/windows/tray-paused-24.png")),
+    (28, include_bytes!("../../icons/windows/tray-28.png"), include_bytes!("../../icons/windows/tray-paused-28.png")),
+    (32, include_bytes!("../../icons/windows/tray-32.png"), include_bytes!("../../icons/windows/tray-paused-32.png")),
+    (40, include_bytes!("../../icons/windows/tray-40.png"), include_bytes!("../../icons/windows/tray-paused-40.png")),
+    (48, include_bytes!("../../icons/windows/tray-48.png"), include_bytes!("../../icons/windows/tray-paused-48.png")),
+];
 
-        let font = CreateFontW(-20, 0, 0, 0, FW_BOLD as i32, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32,
-            CLIP_DEFAULT_PRECIS as u32, ANTIALIASED_QUALITY as u32, (DEFAULT_PITCH | FF_SWISS) as u32, wide("Segoe UI").as_ptr());
-        let old_font = SelectObject(hdc, font);
-        SetTextColor(hdc, 0x00FFFFFF);
-        SetBkMode(hdc, TRANSPARENT as i32);
-        let mut text: Vec<u16> = label.encode_utf16().collect();
-        let mut rect = RECT { left: 0, top: 0, right: 32, bottom: 32 };
-        DrawTextW(hdc, text.as_mut_ptr(), text.len() as i32, &mut rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        GdiFlush();
-        for p in pixels.iter_mut() {
-            *p |= 0xFF00_0000; // GDI leaves alpha at 0: make every pixel opaque
-        }
+/// The tray icon size, in pixels, at our window's current display scaling.
+fn tray_icon_size(hwnd: HWND) -> i32 {
+    unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(hwnd)) }
+}
 
-        SelectObject(hdc, old_font);
-        SelectObject(hdc, old);
-        let mask = CreateBitmap(32, 32, 1, 1, null());
-        let info = ICONINFO { fIcon: TRUE, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
-        let icon = CreateIconIndirect(&info);
-        DeleteObject(font);
-        DeleteObject(mask);
-        DeleteObject(color);
-        DeleteDC(hdc);
-        icon
-    }
+/// Use the smallest drawing that is at least `size`; Windows scales it to fit exactly.
+fn load_icon(size: i32, paused: bool) -> HICON {
+    let icon = TRAY_ICONS.iter().find(|i| i.0 >= size).unwrap_or(&TRAY_ICONS[TRAY_ICONS.len() - 1]);
+    let png = if paused { icon.2 } else { icon.1 };
+    // Windows accepts PNG data here as well as classic icon bitmaps.
+    unsafe { CreateIconFromResourceEx(png.as_ptr(), png.len() as u32, TRUE, 0x0003_0000, size, size, LR_DEFAULTCOLOR) }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -255,7 +221,8 @@ struct App {
     devices: HashMap<isize, (String, String)>,
     names: HashMap<String, String>,
     icon: HICON,
-    icon_label: String,
+    /// What the tray currently shows (paused, layout, icon size), to skip needless updates.
+    tray_state: Option<(bool, Option<Layout>, i32)>,
     /// The window that had focus before our menu opened, so explicit choices go to it.
     menu_target: HWND,
     last_fg: HWND,
@@ -336,44 +303,50 @@ impl App {
         nid
     }
 
+    /// Swap in a new tray icon and free the old one.
+    fn set_icon(&mut self, size: i32) {
+        let old = std::mem::replace(&mut self.icon, load_icon(size, self.engine.paused));
+        if !old.is_null() {
+            unsafe { DestroyIcon(old) };
+        }
+    }
+
+    /// Runs after every event (including the 250 ms poll), so it returns early unless
+    /// pause state, layout or display scaling changed.
     fn refresh_tray(&mut self) {
-        let label = if self.engine.paused { "||".to_string() } else { self.engine.desired.map(layout_label).unwrap_or("--".into()) };
-        if label == self.icon_label {
+        let size = tray_icon_size(self.hwnd);
+        let state = (self.engine.paused, self.engine.desired, size);
+        if self.tray_state == Some(state) {
             return;
         }
-        let old = self.icon;
-        self.icon = make_icon(&label, self.engine.paused);
-        self.icon_label = label;
+        self.tray_state = Some(state);
+        self.set_icon(size);
         let mut nid = self.tray_data();
         nid.uFlags = NIF_ICON | NIF_TIP;
         nid.hIcon = self.icon;
         let layout = self.engine.desired.map(layout_name).unwrap_or("unknown".into());
         let tip = if self.engine.paused { "Keymeleon (paused)".into() } else { format!("Keymeleon: {}", layout) };
         copy_into(&mut nid.szTip, &tip);
-        unsafe {
-            Shell_NotifyIconW(NIM_MODIFY, &nid);
-            if !old.is_null() {
-                DestroyIcon(old);
-            }
-        }
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
     }
 
     fn add_tray(&mut self) {
-        self.icon_label.clear();
-        self.icon = make_icon("--", false);
+        self.set_icon(tray_icon_size(self.hwnd));
         let mut nid = self.tray_data();
         nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
         nid.uCallbackMessage = WM_TRAY;
         nid.hIcon = self.icon;
         copy_into(&mut nid.szTip, "Keymeleon");
         unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
+        self.tray_state = None; // so refresh_tray fills in the tooltip
         self.refresh_tray();
     }
 
     fn balloon(&self, title: &str, text: &str) {
         let mut nid = self.tray_data();
         nid.uFlags = NIF_INFO;
-        nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+        nid.dwInfoFlags = NIIF_USER | NIIF_NOSOUND; // NIIF_USER: show our chameleon in the notification
+        nid.hBalloonIcon = self.icon;
         copy_into(&mut nid.szInfoTitle, title);
         copy_into(&mut nid.szInfo, text);
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) };
@@ -602,7 +575,7 @@ fn main() {
                 names,
                 last_device: last.map(|(key, _)| key),
                 icon: null_mut(),
-                icon_label: String::new(),
+                tray_state: None,
                 menu_target: null_mut(),
                 last_fg: null_mut(),
             })
