@@ -122,6 +122,8 @@ foreach ($s in 16, 20, 24, 28, 32, 40, 48) {
     Write-Icon $s 'color' (Join-Path $win "tray-$s.png")
     Write-Icon $s 'paused' (Join-Path $win "tray-paused-$s.png")
 }
+# For the README.
+Write-Icon 128 'color' (Join-Path $PSScriptRoot 'keymeleon.png')
 # Menu bar: 18 pt, plus @2x for Retina.
 Write-Icon 18 'template' (Join-Path $mac 'MenuBarIcon.png')
 Write-Icon 36 'template' (Join-Path $mac 'MenuBarIcon@2x.png')

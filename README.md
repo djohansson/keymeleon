@@ -1,4 +1,4 @@
-# Keymeleon 🦎
+# <img src="icons/keymeleon.png" width="40" alt=""> Keymeleon
 
 Keymeleon sets the keyboard layout to match the physical keyboard you're typing on. It works on Windows and macOS, and it also covers typing through Parsec.
 
