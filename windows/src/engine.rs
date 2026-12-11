@@ -110,7 +110,7 @@ impl Engine {
         self.switch_to(layout, now_ms)
     }
 
-    /// A keyboard was plugged in (for example when the monitor's KVM switches to this computer).
+    /// A keyboard was plugged in (for example when a KVM switch hands it over to this computer).
     pub fn on_device_arrival(&mut self, device: &str, now_ms: u64) -> Option<Action> {
         if now_ms.saturating_sub(self.started_ms) < STARTUP_QUIET_MS {
             return None;

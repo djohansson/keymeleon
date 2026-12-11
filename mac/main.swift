@@ -2,7 +2,7 @@
 // matching the physical keyboard you are typing on. Same idea as the Windows version:
 //   * IOHIDManager tells us which keyboard each key press comes from.
 //   * When you change input source by hand, we remember "this keyboard → that input source".
-//   * Typing on (or plugging in, e.g. via the monitor's KVM) a remembered keyboard switches automatically.
+//   * Typing on (or plugging in, e.g. via a KVM switch) a remembered keyboard switches automatically.
 //   * Apps can't drag their own remembered input source back in: we re-apply ours on app switch.
 //   * Keys injected by remote-desktop software (Parsec) count as their own "keyboard".
 //
